@@ -1,45 +1,50 @@
-# object_tracking - Edge Side of the Robust Architecture (`robust` branch)
+# Perception and Planner Architecture
 
-On the `robust` branch, this repository implements the **edge/PC GPU side** of
-the architecture: perception, SLAM, and the VLM planner. The robot side
-(Raspberry Pi 5 and the reactive loop) lives in the
-[`ar_project`](https://github.com/dnbabkov/ar_project) repository on the
-`robust` branch.
+This repository supplies perception and action planning. The canonical
+navigation and deployment documentation is in the companion
+[ar_project robust branch](https://github.com/kotosham/ar_project/tree/robust/docs).
 
-> The single source of truth for architecture lives in
-> `ar_project/docs/architecture/`. This file is only a short edge-side summary
-> and pointer list. Contracts and modes are not duplicated here.
+## Deployment Environments
 
-## Full Documentation in `ar_project/docs/`
+- **Simulation:** one Gazebo host, simulation time, simulated `/camera/camera/*`. Follow the [Sim section](https://github.com/kotosham/ar_project/blob/robust/docs/RUNBOOK.md#2-sim).
+- **Physical robot:** inference and planner on the laptop, navigation skills on Pi, wall-clock time, laptop-local `/camera_edge/*`. Follow the [Real section](https://github.com/kotosham/ar_project/blob/robust/docs/RUNBOOK.md#3-real).
 
-- `docs/architecture/README.md`: 3-layer hierarchy, invariants, two modes, FMEA
-  must-fix items.
-- `docs/architecture/DATA_CONTRACTS.md`: Pi-PC transfer contracts, formats, QoS,
-  bandwidth, and latency.
-- `docs/architecture/MODES.md`: `flat`/`vlm` modes, replan timing, notes buffer.
-- `docs/architecture/REPOS_INTERFACES.md`: packages, interfaces,
-  REUSED/NEW/DELETED inventory, estimates.
-- `docs/architecture/GAZEBO_WSL_TESTING.md`: Gazebo-on-WSL2 test plan.
-- `docs/ROADMAP.md`: step-by-step implementation checklist.
+RTAB-Map and camera-relay launches belong to `ar_project`, even though their
+processes run on the laptop. Repository ownership is not the same as host
+placement.
 
-## What Lives on the Edge Side
+## Runtime Paths
 
-| Component | Package (`robust`) | Role |
-|---|---|---|
-| **Planner Orchestrator** | `planner_orchestrator` | Light async HTTP client to an external OpenAI-compatible VLM API. The model is not hosted here; GPU is not required. Implements single-in-flight requests, UUID idempotency, p99 timeout, circuit breaker, structured/enum tool calls, notes buffer, and async replan with commit-point adoption. |
-| **Open-vocabulary detector** | `object_tracking/` | GroundingDINO+MobileSAM (`model_mode:=dino`) for target query and fixed context vocabulary. YOLOE remains only for legacy/comparison (`model_mode:=yoloe`). Provides Set-of-Mark candidate rendering and pixel/mask output through `DetectTarget.action`. |
-| **SLAM** | RTAB-Map | offline mapping to `.db`; online localization to low-rate `MapOdomCorrection` for Pi `map_odom_relay`. This is not a TF stream. |
-| **Interfaces** | `object_tracking_msgs` | `SeekObject.action`, `DetectTarget.action`, `PlanStep.msg`, `Notes.msg`, `Candidate.msg`. |
-| **Transport** | bringup | `rmw_zenoh` router on this host, multicast off, QoS deadline/liveliness, chrony. |
+```text
+FLAT:
+text -> continuous DINO/MobileSAM -> /target_pixel with depth
+     -> coordinator scan/frontiers/approach -> Nav2
 
-## Hard Edge-Side Rules
+VLA (runtime name: vlm):
+text -> semantic resolver -> target query and context detection
+     -> Qwen(camera, map, marks, history) -> atomic action
+     -> execution guards and navigation skills -> Nav2
+```
 
-- VLM and detector never write to the robot reactive path and never output
-  navigation coordinates.
-- No PointCloud2 or raw depth streams over Wi-Fi. Only compressed event data and
-  compact metadata cross the link.
-- VLM is a slow, unreliable advisor. If edge/VLM/Wi-Fi is unavailable, the robot
-  continues seamlessly in `flat` mode.
-- The VLM is always an external OpenAI-compatible API, not self-hosted on edge.
-  Planner Orchestrator is only an HTTP client. Edge GPU serves the detector and
-  SLAM only. Endpoint hosting is a deployment detail.
+The VLA ensemble selects actions rather than wheel velocities. Target metric
+locks persist across visual loss; context objects rank exploration directions
+and are not approach goals. Geometry and costmap checks remain independent of
+the model's rationale.
+
+FLAT needs `rgb_tracker_node`; the action detector alone does not provide its
+continuous target stream. VLA uses `detect_target_server` and
+`planner_orchestrator`. A two-call confirmation filter in the VLA planner does
+not establish a matching two-independent-frame protocol for FLAT.
+
+## Further Reading
+
+- [Architecture and Host Placement](https://github.com/kotosham/ar_project/blob/robust/docs/architecture/README.md).
+- [Modes and Guards](https://github.com/kotosham/ar_project/blob/robust/docs/architecture/MODES.md).
+- [Data Flow](https://github.com/kotosham/ar_project/blob/robust/docs/architecture/DATA_CONTRACTS.md).
+- [Interface Inventory](https://github.com/kotosham/ar_project/blob/robust/docs/architecture/REPOS_INTERFACES.md).
+- [Results and Limitations](https://github.com/kotosham/ar_project/blob/robust/docs/VLM_EXPERIMENT_PROTOCOL.md).
+
+The default planning loop is synchronous (`async_replan=false`). The planner
+is an HTTP client to a configurable OpenAI-compatible endpoint. Its local
+fallback policy requires the laptop process to remain alive; it is not evidence
+of seamless full-system operation after laptop or Wi-Fi loss.

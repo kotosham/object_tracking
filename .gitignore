@@ -3,6 +3,12 @@
 model_weights/
 __pycache__/
 *.py[cod]
+.pytest_cache/
+
+# colcon outputs if this checkout is used as a workspace.
+/build/
+/install/
+/log/
 
 # VLM credentials: never commit the filled-in env file (keep only *.env.example).
 *.env
